@@ -9,8 +9,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/phides-code/updamon-backend/internal/sitrep"
 	"github.com/phides-code/updamon-backend/internal/domain"
+	"github.com/phides-code/updamon-backend/internal/sitrep"
 	"github.com/phides-code/updamon-backend/internal/testutil"
 )
 
@@ -21,6 +21,7 @@ type mockDynamoClient struct {
 	getItemFn func(ctx context.Context, params *awsdynamodb.GetItemInput, optFns ...func(*awsdynamodb.Options)) (*awsdynamodb.GetItemOutput, error)
 	putItemFn func(ctx context.Context, params *awsdynamodb.PutItemInput, optFns ...func(*awsdynamodb.Options)) (*awsdynamodb.PutItemOutput, error)
 	scanFn    func(ctx context.Context, params *awsdynamodb.ScanInput, optFns ...func(*awsdynamodb.Options)) (*awsdynamodb.ScanOutput, error)
+	queryFn   func(ctx context.Context, params *awsdynamodb.QueryInput, optFns ...func(*awsdynamodb.Options)) (*awsdynamodb.QueryOutput, error)
 }
 
 func (m *mockDynamoClient) GetItem(ctx context.Context, params *awsdynamodb.GetItemInput, optFns ...func(*awsdynamodb.Options)) (*awsdynamodb.GetItemOutput, error) {
@@ -35,9 +36,11 @@ func (m *mockDynamoClient) Scan(ctx context.Context, params *awsdynamodb.ScanInp
 	return m.scanFn(ctx, params, optFns...)
 }
 
+func (m *mockDynamoClient) Query(ctx context.Context, params *awsdynamodb.QueryInput, optFns ...func(*awsdynamodb.Options)) (*awsdynamodb.QueryOutput, error) {
+	return m.queryFn(ctx, params, optFns...)
+}
 
-
-func scanItems(t *testing.T, sitreps []sitrep.Sitrep) []map[string]types.AttributeValue {
+func marshalSitrepItems(t *testing.T, sitreps []sitrep.Sitrep) []map[string]types.AttributeValue {
 	t.Helper()
 	items := make([]map[string]types.AttributeValue, len(sitreps))
 	for i, b := range sitreps {
@@ -109,8 +112,6 @@ func TestSitrepRepositoryGetByID(t *testing.T) {
 	}
 }
 
-
-
 func TestSitrepRepositoryCreate(t *testing.T) {
 	t.Parallel()
 
@@ -181,8 +182,8 @@ func TestSitrepRepositoryList(t *testing.T) {
 	b1, b2, b3 := testutil.ListSitreps(true)
 	wantItems := []sitrep.Sitrep{b1, b2}
 	page2 := []sitrep.Sitrep{b3}
-	scanOutputItems := scanItems(t, wantItems)
-	page2ScanItems := scanItems(t, page2)
+	scanOutputItems := marshalSitrepItems(t, wantItems)
+	page2ScanItems := marshalSitrepItems(t, page2)
 
 	tests := []struct {
 		name      string
@@ -298,10 +299,12 @@ func TestSitrepRepositoryList(t *testing.T) {
 func TestSitrepRepositoryListByHostname(t *testing.T) {
 	t.Parallel()
 
-	b1, b2, _ := testutil.ListSitreps(true)
+	b1, b2, b3 := testutil.ListSitreps(true)
 	wantItems := []sitrep.Sitrep{b1, b2}
-	scanOutputItems := scanItems(t, wantItems)
+	page2 := []sitrep.Sitrep{b3}
+	queryOutputItems := marshalSitrepItems(t, wantItems)
 	hostname := b1.Hostname
+	page2QueryItems := marshalSitrepItems(t, page2)
 
 	tests := []struct {
 		name      string
@@ -310,18 +313,27 @@ func TestSitrepRepositoryListByHostname(t *testing.T) {
 		wantErr   bool
 	}{
 		{
-			name: "returns filtered items",
+			name: "returns queried items",
 			setupMock: func(_ *testing.T) *mockDynamoClient {
 				return &mockDynamoClient{
-					scanFn: func(_ context.Context, params *awsdynamodb.ScanInput, _ ...func(*awsdynamodb.Options)) (*awsdynamodb.ScanOutput, error) {
-						if params.FilterExpression == nil || *params.FilterExpression != sitrep.AttrHostname+" = :hostname" {
-							t.Fatalf("FilterExpression = %v, want hostname filter", params.FilterExpression)
+					queryFn: func(_ context.Context, params *awsdynamodb.QueryInput, _ ...func(*awsdynamodb.Options)) (*awsdynamodb.QueryOutput, error) {
+						if params.TableName == nil || *params.TableName != sitrep.TableName {
+							t.Fatalf("TableName = %v, want %q", params.TableName, sitrep.TableName)
+						}
+						if params.IndexName == nil || *params.IndexName != sitrep.HostnameIndexName {
+							t.Fatalf("IndexName = %v, want %q", params.IndexName, sitrep.HostnameIndexName)
+						}
+						if params.KeyConditionExpression == nil || *params.KeyConditionExpression != sitrep.AttrHostname+" = :hostname" {
+							t.Fatalf("KeyConditionExpression = %v", params.KeyConditionExpression)
+						}
+						if params.FilterExpression != nil {
+							t.Fatalf("FilterExpression = %v, want nil", params.FilterExpression)
 						}
 						got, ok := params.ExpressionAttributeValues[":hostname"].(*types.AttributeValueMemberS)
 						if !ok || got.Value != hostname {
-							t.Fatalf("ExpressionAttributeValues[:hostname] = %v, want %q", params.ExpressionAttributeValues[":hostname"], hostname)
+							t.Fatalf(":hostname = %v, want %q", params.ExpressionAttributeValues[":hostname"], hostname)
 						}
-						return &awsdynamodb.ScanOutput{Items: scanOutputItems}, nil
+						return &awsdynamodb.QueryOutput{Items: queryOutputItems}, nil
 					},
 				}
 			},
@@ -331,8 +343,8 @@ func TestSitrepRepositoryListByHostname(t *testing.T) {
 			name: "empty",
 			setupMock: func(_ *testing.T) *mockDynamoClient {
 				return &mockDynamoClient{
-					scanFn: func(_ context.Context, _ *awsdynamodb.ScanInput, _ ...func(*awsdynamodb.Options)) (*awsdynamodb.ScanOutput, error) {
-						return &awsdynamodb.ScanOutput{Items: nil}, nil
+					queryFn: func(_ context.Context, _ *awsdynamodb.QueryInput, _ ...func(*awsdynamodb.Options)) (*awsdynamodb.QueryOutput, error) {
+						return &awsdynamodb.QueryOutput{Items: nil}, nil
 					},
 				}
 			},
@@ -342,12 +354,44 @@ func TestSitrepRepositoryListByHostname(t *testing.T) {
 			name: "sdk error",
 			setupMock: func(_ *testing.T) *mockDynamoClient {
 				return &mockDynamoClient{
-					scanFn: func(_ context.Context, _ *awsdynamodb.ScanInput, _ ...func(*awsdynamodb.Options)) (*awsdynamodb.ScanOutput, error) {
+					queryFn: func(_ context.Context, _ *awsdynamodb.QueryInput, _ ...func(*awsdynamodb.Options)) (*awsdynamodb.QueryOutput, error) {
 						return nil, errDynamoUnavailable
 					},
 				}
 			},
 			wantErr: true,
+		},
+		{
+			name: "paginates",
+			setupMock: func(_ *testing.T) *mockDynamoClient {
+				calls := 0
+				return &mockDynamoClient{
+					queryFn: func(_ context.Context, params *awsdynamodb.QueryInput, _ ...func(*awsdynamodb.Options)) (*awsdynamodb.QueryOutput, error) {
+						calls++
+						switch calls {
+						case 1:
+							if params.ExclusiveStartKey != nil {
+								t.Fatal("expected first query without ExclusiveStartKey")
+							}
+							return &awsdynamodb.QueryOutput{
+								Items: queryOutputItems,
+								LastEvaluatedKey: map[string]types.AttributeValue{
+									sitrep.AttrID: &types.AttributeValueMemberS{Value: b2.ID},
+								},
+							}, nil
+						case 2:
+							if params.ExclusiveStartKey == nil {
+								t.Fatal("expected second query with ExclusiveStartKey")
+							}
+							return &awsdynamodb.QueryOutput{Items: page2QueryItems}, nil
+						default:
+							t.Fatal("unexpected extra query")
+							return nil, nil
+						}
+					},
+				}
+			},
+			wantItems: append(wantItems, page2...),
 		},
 	}
 

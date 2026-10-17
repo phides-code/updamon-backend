@@ -15,17 +15,19 @@ import (
 
 // DynamoDB attribute names. Keep aligned with Sitrep json / dynamodbav tags.
 const (
-	AttrID        = "id"
-	AttrHostname  = "hostname"
-	AttrAptLog    = "aptlog"
-	AttrLast      = "last"
-	AttrWAP       = "wap"
-	AttrFree      = "free"
-	AttrDF        = "df"
-	AttrWho       = "who"
-	AttrTailscale = "tailscale"
-	AttrBluetooth = "bluetooth"
-	AttrCreatedOn = "createdOn"
+	AttrID            = "id"
+	AttrHostname      = "hostname"
+	AttrAptLog        = "aptlog"
+	AttrLast          = "last"
+	AttrWAP           = "wap"
+	AttrFree          = "free"
+	AttrDF            = "df"
+	AttrWho           = "who"
+	AttrTailscale     = "tailscale"
+	AttrBluetooth     = "bluetooth"
+	AttrCreatedOn     = "createdOn"
+	HostnameIndexName = "hostname-index"
+	// HostnameIndexName is the GSI used by ListByHostname (must match template.yml).
 )
 
 // Condition expressions on the partition key: create requires absence.
@@ -39,6 +41,7 @@ type dynamoAPI interface {
 	GetItem(ctx context.Context, params *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
 	PutItem(ctx context.Context, params *dynamodb.PutItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error)
 	Scan(ctx context.Context, params *dynamodb.ScanInput, optFns ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error)
+	Query(ctx context.Context, params *dynamodb.QueryInput, optFns ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
 }
 
 func NewRepository(client dynamoAPI) Repository {
@@ -102,33 +105,20 @@ func (r *dynamoRepository) GetByID(ctx context.Context, id string) (Sitrep, erro
 }
 
 func (r *dynamoRepository) List(ctx context.Context) ([]Sitrep, error) {
-	return r.scan(ctx, nil, nil)
+	return r.scan(ctx)
 }
 
 func (r *dynamoRepository) ListByHostname(ctx context.Context, hostname string) ([]Sitrep, error) {
-	return r.scan(ctx,
-		aws.String(AttrHostname+" = :hostname"),
-		map[string]types.AttributeValue{
-			":hostname": &types.AttributeValueMemberS{Value: hostname},
-		},
-	)
+	return r.queryByHostname(ctx, hostname)
 }
 
-func (r *dynamoRepository) scan(
-	ctx context.Context,
-	filterExpression *string,
-	expressionAttributeValues map[string]types.AttributeValue,
-) ([]Sitrep, error) {
+func (r *dynamoRepository) scan(ctx context.Context) ([]Sitrep, error) {
 	items := make([]Sitrep, 0)
 	var startKey map[string]types.AttributeValue
 
 	for {
 		input := &dynamodb.ScanInput{
 			TableName: aws.String(TableName),
-		}
-		if filterExpression != nil {
-			input.FilterExpression = filterExpression
-			input.ExpressionAttributeValues = expressionAttributeValues
 		}
 		if startKey != nil {
 			input.ExclusiveStartKey = startKey
@@ -137,6 +127,46 @@ func (r *dynamoRepository) scan(
 		out, err := r.client.Scan(ctx, input)
 		if err != nil {
 			return nil, fmt.Errorf("scan items: %w", err)
+		}
+
+		for _, item := range out.Items {
+			s, err := unmarshalSitrep(item)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, s)
+		}
+
+		if out.LastEvaluatedKey == nil {
+			break
+		}
+		startKey = out.LastEvaluatedKey
+	}
+
+	return items, nil
+}
+
+// queryByHostname queries GSI HostnameIndexName (HASH hostname).
+func (r *dynamoRepository) queryByHostname(ctx context.Context, hostname string) ([]Sitrep, error) {
+	items := make([]Sitrep, 0)
+	var startKey map[string]types.AttributeValue
+
+	for {
+		input := &dynamodb.QueryInput{
+			TableName:              aws.String(TableName),
+			IndexName:              aws.String(HostnameIndexName),
+			KeyConditionExpression: aws.String(AttrHostname + " = :hostname"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":hostname": &types.AttributeValueMemberS{Value: hostname},
+			},
+		}
+		if startKey != nil {
+			input.ExclusiveStartKey = startKey
+		}
+
+		out, err := r.client.Query(ctx, input)
+		if err != nil {
+			return nil, fmt.Errorf("query items: %w", err)
 		}
 
 		for _, item := range out.Items {

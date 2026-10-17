@@ -156,7 +156,7 @@ List scans the full table. DynamoDB pagination stays inside the repository; it i
 - Path `{id}`: UUID, or 400 `invalid id`
 - Path `{hostname}` on `/sitreps/forhost/{hostname}`: same short-string rules as create `hostname`
 
-List and list-by-hostname scan the full table (hostname uses a filter). DynamoDB pagination stays inside the repository; it is not exposed over HTTP.
+`GET /sitreps` scans the full table. `GET /sitreps/forhost/{hostname}` queries GSI `hostname-index` (HASH `hostname`). DynamoDB pagination stays inside the repository; it is not exposed over HTTP.
 
 ## Development
 
